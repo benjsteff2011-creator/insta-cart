@@ -4,11 +4,15 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
@@ -20,9 +24,6 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.resources.Identifier;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -30,7 +31,7 @@ public class FlameCart implements ClientModInitializer {
     private final Set<Integer> done = new HashSet<>();
     private boolean enabled = true;
     private BlockPos railPos;
-    private int step, wait, clock; // step: 0 idle, 1 rail, 2 cart, 3 swap back
+    private int step, wait, clock;
     private String[] last = {"-", "-", "-"};
     private int oldSlot = -1;
 
@@ -60,7 +61,7 @@ public class FlameCart implements ClientModInitializer {
         for (Entity e : mc.level.entitiesForRendering()) {
             if (!(e instanceof AbstractArrow arrow) || arrow.getOwner() != mc.player
                     || !arrow.isOnFire() || done.contains(e.getId())) continue;
-            if (arrow.getDeltaMovement().lengthSqr() < 0.01) continue; // already stuck
+            if (arrow.getDeltaMovement().lengthSqr() < 0.01) continue;
 
             BlockHitResult hit = predict(mc, arrow);
             if (hit == null) continue;
@@ -69,7 +70,7 @@ public class FlameCart implements ClientModInitializer {
             if (!mc.level.getBlockState(target).canBeReplaced()
                     || !mc.level.getBlockState(below).isFaceSturdy(mc.level, below, Direction.UP)) continue;
             Vec3 click = Vec3.atBottomCenterOf(target);
-            if (mc.player.getEyePosition().distanceTo(click) > 4.5) continue; // retry next tick
+            if (mc.player.getEyePosition().distanceTo(click) > 4.5) continue;
 
             int rail = find(mc, Items.RAIL);
             if (rail < 0 || find(mc, Items.TNT_MINECART) < 0) return;
@@ -85,7 +86,6 @@ public class FlameCart implements ClientModInitializer {
         }
     }
 
-    // called every tick while a sequence is active; a delay of 0 runs in the same tick
     private void run(Minecraft mc) {
         while (step > 0 && wait <= 0) {
             if (step == 1) {
@@ -106,7 +106,7 @@ public class FlameCart implements ClientModInitializer {
                 step = 3;
                 wait = Config.backDelay;
             } else {
-                mc.player.getInventory().setSelectedSlot(oldSlot);
+                setSlot(mc, oldSlot);
                 last[2] = "t+" + clock;
                 step = 0;
             }
@@ -153,8 +153,18 @@ public class FlameCart implements ClientModInitializer {
         return -1;
     }
 
+    private void setSlot(Minecraft mc, int slot) {
+        if (slot < 0 || slot > 8) return;
+        if (mc.player.getInventory().getSelectedSlot() != slot) {
+            mc.player.getInventory().setSelectedSlot(slot);
+            if (mc.getConnection() != null) {
+                mc.getConnection().send(new ServerboundSetCarriedItemPacket(slot));
+            }
+        }
+    }
+
     private void use(Minecraft mc, int slot, BlockHitResult hit) {
-        mc.player.getInventory().setSelectedSlot(slot);
+        setSlot(mc, slot);
         mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hit);
         mc.player.swing(InteractionHand.MAIN_HAND);
     }
