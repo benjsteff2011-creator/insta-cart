@@ -18,17 +18,17 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
       - name: Build with Gradle
-        run: ./gradlew build
+        run: |
+          BUILD_DIR=$(dirname $(find . -name "build.gradle*" | head -n 1))
+          cd "$BUILD_DIR"
+          gradle build
 
       - name: Upload Mod JAR
         uses: actions/upload-artifact@v4
         with:
           name: compiled-mod
           path: |
-            build/libs/*.jar
-            !build/libs/*-sources.jar
-            !build/libs/*-dev.jar
+            **/build/libs/*.jar
+            !**/build/libs/*-sources.jar
+            !**/build/libs/*-dev.jar
