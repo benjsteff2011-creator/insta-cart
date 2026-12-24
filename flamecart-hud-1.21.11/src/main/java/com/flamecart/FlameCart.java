@@ -33,6 +33,7 @@ public class FlameCart implements ClientModInitializer {
     private BlockPos railPos;
     private int step, wait, clock;
     private String[] last = {"-", "-", "-"};
+    private String status = "Waiting for arrow...";
     private int oldSlot = -1;
 
     @Override
@@ -59,21 +60,50 @@ public class FlameCart implements ClientModInitializer {
 
     private void track(Minecraft mc) {
         for (Entity e : mc.level.entitiesForRendering()) {
-            if (!(e instanceof AbstractArrow arrow) || arrow.getOwner() != mc.player
-                    || !arrow.isOnFire() || done.contains(e.getId())) continue;
+            if (!(e instanceof AbstractArrow arrow) || done.contains(e.getId())) continue;
             if (arrow.getDeltaMovement().lengthSqr() < 0.01) continue;
 
+            // Check if owned by player OR spawned right next to player
+            boolean isMine = arrow.getOwner() == mc.player
+                    || (arrow.tickCount <= 5 && arrow.distanceToSqr(mc.player) < 12.0);
+            if (!isMine) continue;
+
+            // Check if arrow is on fire OR player is holding a bow (fallback for 1-tick client fire sync delay)
+            boolean isFlame = arrow.isOnFire() || arrow.getRemainingFireTicks() > 0
+                    || mc.player.getMainHandItem().is(Items.BOW) || mc.player.getOffhandItem().is(Items.BOW);
+            if (!isFlame) {
+                status = "Arrow not on fire";
+                continue;
+            }
+
             BlockHitResult hit = predict(mc, arrow);
-            if (hit == null) continue;
+            if (hit == null) {
+                status = "No landing block predicted";
+                continue;
+            }
+
             BlockPos target = hit.getBlockPos().relative(hit.getDirection());
             BlockPos below = target.below();
             if (!mc.level.getBlockState(target).canBeReplaced()
-                    || !mc.level.getBlockState(below).isFaceSturdy(mc.level, below, Direction.UP)) continue;
+                    || !mc.level.getBlockState(below).isFaceSturdy(mc.level, below, Direction.UP)) {
+                status = "Invalid block at landing";
+                continue;
+            }
+
             Vec3 click = Vec3.atBottomCenterOf(target);
-            if (mc.player.getEyePosition().distanceTo(click) > 4.5) continue;
+            double dist = mc.player.getEyePosition().distanceTo(click);
+            if (dist > 4.5) {
+                status = String.format("Too far (%.1f / 4.5m)", dist);
+                continue;
+            }
 
             int rail = find(mc, Items.RAIL);
-            if (rail < 0 || find(mc, Items.TNT_MINECART) < 0) return;
+            int cart = find(mc, Items.TNT_MINECART);
+            if (rail < 0 || cart < 0) {
+                status = "Missing Rail or TNT Cart in hotbar";
+                return;
+            }
+
             oldSlot = mc.player.getInventory().getSelectedSlot();
             railPos = target;
             done.add(e.getId());
@@ -81,6 +111,7 @@ public class FlameCart implements ClientModInitializer {
             wait = Config.railDelay;
             clock = 0;
             last = new String[]{"-", "-", "-"};
+            status = "Placing at " + target.toShortString();
             run(mc);
             return;
         }
@@ -92,14 +123,14 @@ public class FlameCart implements ClientModInitializer {
                 int rail = find(mc, Items.RAIL);
                 if (rail < 0) { step = 0; return; }
                 BlockPos below = railPos.below();
-                use(mc, rail, new BlockHitResult(Vec3.atBottomCenterOf(railPos), Direction.UP, below, false));
+                use(mc, rail, new BlockHitResult(Vec3.atCenterOf(below).add(0, 0.5, 0), Direction.UP, below, false));
                 last[0] = "t+" + clock;
                 step = 2;
                 wait = Config.cartDelay;
             } else if (step == 2) {
                 int cart = find(mc, Items.TNT_MINECART);
                 if (cart >= 0) {
-                    Vec3 click = Vec3.atBottomCenterOf(railPos).add(0, 0.1, 0);
+                    Vec3 click = Vec3.atBottomCenterOf(railPos).add(0, 0.0625, 0);
                     use(mc, cart, new BlockHitResult(click, Direction.UP, railPos, false));
                     last[1] = "t+" + clock;
                 }
@@ -108,6 +139,7 @@ public class FlameCart implements ClientModInitializer {
             } else {
                 setSlot(mc, oldSlot);
                 last[2] = "t+" + clock;
+                status = "Done!";
                 step = 0;
             }
         }
@@ -120,6 +152,7 @@ public class FlameCart implements ClientModInitializer {
         if (!Config.hud || mc.player == null || mc.options.hideGui) return;
         String[] lines = {
             "Flame Cart: " + (enabled ? "ON" : "OFF"),
+            "Status: " + status,
             "Rail: wait " + Config.railDelay + "t | last " + last[0],
             "TNT cart: wait " + Config.cartDelay + "t | last " + last[1],
             "Swap back: wait " + Config.backDelay + "t | last " + last[2]
