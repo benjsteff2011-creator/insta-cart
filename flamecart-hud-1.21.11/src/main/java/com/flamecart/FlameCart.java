@@ -17,6 +17,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.BlockHitResult;
@@ -63,12 +64,10 @@ public class FlameCart implements ClientModInitializer {
             if (!(e instanceof AbstractArrow arrow) || done.contains(e.getId())) continue;
             if (arrow.getDeltaMovement().lengthSqr() < 0.01) continue;
 
-            // Check if owned by player OR spawned right next to player
             boolean isMine = arrow.getOwner() == mc.player
                     || (arrow.tickCount <= 5 && arrow.distanceToSqr(mc.player) < 12.0);
             if (!isMine) continue;
 
-            // Check if arrow is on fire OR player is holding a bow (fallback for 1-tick client fire sync delay)
             boolean isFlame = arrow.isOnFire() || arrow.getRemainingFireTicks() > 0
                     || mc.player.getMainHandItem().is(Items.BOW) || mc.player.getOffhandItem().is(Items.BOW);
             if (!isFlame) {
@@ -97,7 +96,7 @@ public class FlameCart implements ClientModInitializer {
                 continue;
             }
 
-            int rail = find(mc, Items.RAIL);
+            int rail = findRail(mc);
             int cart = find(mc, Items.TNT_MINECART);
             if (rail < 0 || cart < 0) {
                 status = "Missing Rail or TNT Cart in hotbar";
@@ -120,7 +119,7 @@ public class FlameCart implements ClientModInitializer {
     private void run(Minecraft mc) {
         while (step > 0 && wait <= 0) {
             if (step == 1) {
-                int rail = find(mc, Items.RAIL);
+                int rail = findRail(mc);
                 if (rail < 0) { step = 0; return; }
                 BlockPos below = railPos.below();
                 use(mc, rail, new BlockHitResult(Vec3.atCenterOf(below).add(0, 0.5, 0), Direction.UP, below, false));
@@ -178,6 +177,17 @@ public class FlameCart implements ClientModInitializer {
             vel = vel.scale(0.99).add(0, -0.05, 0);
         }
         return null;
+    }
+
+    private int findRail(Minecraft mc) {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getItem(i);
+            if (stack.is(Items.RAIL) || stack.is(Items.POWERED_RAIL)
+                    || stack.is(Items.DETECTOR_RAIL) || stack.is(Items.ACTIVATOR_RAIL)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private int find(Minecraft mc, Item item) {
