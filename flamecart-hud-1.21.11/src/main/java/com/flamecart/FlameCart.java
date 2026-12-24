@@ -1,0 +1,161 @@
+package com.flamecart;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import org.lwjgl.glfw.GLFW;
+
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.resources.Identifier;
+import java.util.HashSet;
+import java.util.Set;
+
+public class FlameCart implements ClientModInitializer {
+    private final Set<Integer> done = new HashSet<>();
+    private boolean enabled = true;
+    private BlockPos railPos;
+    private int step, wait, clock; // step: 0 idle, 1 rail, 2 cart, 3 swap back
+    private String[] last = {"-", "-", "-"};
+    private int oldSlot = -1;
+
+    @Override
+    public void onInitializeClient() {
+        Config.load();
+        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("flamecart", "hud"), (g, delta) -> hud(g));
+        KeyMapping toggle = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Toggle Flame Cart", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B, KeyMapping.Category.MISC));
+        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            while (toggle.consumeClick()) {
+                enabled = !enabled;
+                if (mc.player != null) mc.player.displayClientMessage(
+                        Component.literal("Flame Cart: " + (enabled ? "ON" : "OFF")), true);
+            }
+            if (mc.player == null || mc.level == null) {
+                done.clear();
+                step = 0;
+                return;
+            }
+            if (step > 0) run(mc);
+            else if (enabled && mc.screen == null) track(mc);
+        });
+    }
+
+    private void track(Minecraft mc) {
+        for (Entity e : mc.level.entitiesForRendering()) {
+            if (!(e instanceof AbstractArrow arrow) || arrow.getOwner() != mc.player
+                    || !arrow.isOnFire() || done.contains(e.getId())) continue;
+            if (arrow.getDeltaMovement().lengthSqr() < 0.01) continue; // already stuck
+
+            BlockHitResult hit = predict(mc, arrow);
+            if (hit == null) continue;
+            BlockPos target = hit.getBlockPos().relative(hit.getDirection());
+            BlockPos below = target.below();
+            if (!mc.level.getBlockState(target).canBeReplaced()
+                    || !mc.level.getBlockState(below).isFaceSturdy(mc.level, below, Direction.UP)) continue;
+            Vec3 click = Vec3.atBottomCenterOf(target);
+            if (mc.player.getEyePosition().distanceTo(click) > 4.5) continue; // retry next tick
+
+            int rail = find(mc, Items.RAIL);
+            if (rail < 0 || find(mc, Items.TNT_MINECART) < 0) return;
+            oldSlot = mc.player.getInventory().getSelectedSlot();
+            railPos = target;
+            done.add(e.getId());
+            step = 1;
+            wait = Config.railDelay;
+            clock = 0;
+            last = new String[]{"-", "-", "-"};
+            run(mc);
+            return;
+        }
+    }
+
+    // called every tick while a sequence is active; a delay of 0 runs in the same tick
+    private void run(Minecraft mc) {
+        while (step > 0 && wait <= 0) {
+            if (step == 1) {
+                int rail = find(mc, Items.RAIL);
+                if (rail < 0) { step = 0; return; }
+                BlockPos below = railPos.below();
+                use(mc, rail, new BlockHitResult(Vec3.atBottomCenterOf(railPos), Direction.UP, below, false));
+                last[0] = "t+" + clock;
+                step = 2;
+                wait = Config.cartDelay;
+            } else if (step == 2) {
+                int cart = find(mc, Items.TNT_MINECART);
+                if (cart >= 0) {
+                    Vec3 click = Vec3.atBottomCenterOf(railPos).add(0, 0.1, 0);
+                    use(mc, cart, new BlockHitResult(click, Direction.UP, railPos, false));
+                    last[1] = "t+" + clock;
+                }
+                step = 3;
+                wait = Config.backDelay;
+            } else {
+                mc.player.getInventory().setSelectedSlot(oldSlot);
+                last[2] = "t+" + clock;
+                step = 0;
+            }
+        }
+        wait--;
+        clock++;
+    }
+
+    private void hud(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!Config.hud || mc.player == null || mc.options.hideGui) return;
+        String[] lines = {
+            "Flame Cart: " + (enabled ? "ON" : "OFF"),
+            "Rail: wait " + Config.railDelay + "t | last " + last[0],
+            "TNT cart: wait " + Config.cartDelay + "t | last " + last[1],
+            "Swap back: wait " + Config.backDelay + "t | last " + last[2]
+        };
+        boolean right = Config.corner % 2 == 1, bottom = Config.corner >= 2;
+        int y = bottom ? g.guiHeight() - 60 - lines.length * 10 : 6;
+        for (String line : lines) {
+            int x = right ? g.guiWidth() - mc.font.width(line) - 6 : 6;
+            g.drawString(mc.font, line, x, y, 0xFFFFAA00);
+            y += 10;
+        }
+    }
+
+    private BlockHitResult predict(Minecraft mc, AbstractArrow arrow) {
+        Vec3 pos = arrow.position();
+        Vec3 vel = arrow.getDeltaMovement();
+        for (int i = 0; i < 200; i++) {
+            Vec3 next = pos.add(vel);
+            BlockHitResult hit = mc.level.clip(new ClipContext(
+                    pos, next, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, arrow));
+            if (hit.getType() == HitResult.Type.BLOCK) return hit;
+            pos = next;
+            vel = vel.scale(0.99).add(0, -0.05, 0);
+        }
+        return null;
+    }
+
+    private int find(Minecraft mc, Item item) {
+        for (int i = 0; i < 9; i++)
+            if (mc.player.getInventory().getItem(i).is(item)) return i;
+        return -1;
+    }
+
+    private void use(Minecraft mc, int slot, BlockHitResult hit) {
+        mc.player.getInventory().setSelectedSlot(slot);
+        mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hit);
+        mc.player.swing(InteractionHand.MAIN_HAND);
+    }
+}
